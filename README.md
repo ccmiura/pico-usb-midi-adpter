@@ -27,9 +27,11 @@ the USB endpoint when the opposite side is full.
 
 ## Host-side tests
 
-The fixed-device profile lookup and shared MIDI packet queue have native C
-tests that do not require the Pico SDK or hardware. The queue tests cover FIFO
-ordering, capacity rejection, ring wraparound, and clearing queued packets:
+The fixed-device profile lookup, MIDI interface descriptor parser, and shared
+packet queue have native C tests that do not require the Pico SDK or hardware.
+They cover fixed and descriptor-reported cable counts, stopping at the next
+interface, FIFO ordering, capacity rejection, ring wraparound, and clearing
+queued packets:
 
 ```sh
 cmake -S tests -B build-tests

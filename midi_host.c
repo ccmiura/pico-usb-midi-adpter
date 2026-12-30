@@ -1,5 +1,5 @@
 #include "midi_host.h"
-#include "midi_profiles.h"
+#include "midi_host_descriptor.h"
 #include "midi_packet_queue.h"
 
 #include <string.h>
@@ -66,24 +66,6 @@ void midi_host_reset_pc_session(void) {
     __atomic_store_n(&reset_pc_session_requested, true, __ATOMIC_RELEASE);
 }
 
-static bool midi_endpoint_descriptor(const tusb_desc_endpoint_t *endpoint) {
-    return endpoint->bmAttributes.xfer == TUSB_XFER_BULK &&
-           endpoint->wMaxPacketSize >= 4 && endpoint->wMaxPacketSize <= MIDI_EP_BUFFER_SIZE;
-}
-
-static bool midi_fixed_profile(uint8_t dev_addr, uint8_t interface_number,
-                               uint8_t *input_cables, uint8_t *output_cables) {
-    uint16_t vid = 0;
-    uint16_t pid = 0;
-    if (!tuh_vid_pid_get(dev_addr, &vid, &pid)) return false;
-
-    midi_profile_cables_t cables;
-    if (!midi_profile_get_fixed_cables(vid, pid, interface_number, &cables)) return false;
-    *input_cables = cables.input_cables;
-    *output_cables = cables.output_cables;
-    return true;
-}
-
 static bool midi_host_init(void) {
     memset(&context, 0, sizeof(context));
     midi_packet_queue_init(&to_host);
@@ -108,41 +90,19 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
         return false;
     }
 
-    const uint8_t *cursor = (const uint8_t *)interface;
-    const uint8_t *end = cursor + max_len;
-    const tusb_desc_endpoint_t *endpoint_in = NULL;
-    const tusb_desc_endpoint_t *endpoint_out = NULL;
-    uint8_t input_cables = 0;
-    uint8_t output_cables = 0;
-    uint8_t previous_endpoint = 0;
-    bool fixed_profile = midi_fixed_profile(dev_addr, interface->bInterfaceNumber,
-                                            &input_cables, &output_cables);
-
-    while ((size_t)(end - cursor) >= 2u) {
-        uint8_t length = cursor[0];
-        if (length < 2 || (size_t)(end - cursor) < length) return false;
-
-        if (cursor[1] == TUSB_DESC_ENDPOINT && length >= sizeof(tusb_desc_endpoint_t)) {
-            const tusb_desc_endpoint_t *endpoint = (const tusb_desc_endpoint_t *)cursor;
-            if (!midi_endpoint_descriptor(endpoint)) return false;
-            previous_endpoint = endpoint->bEndpointAddress;
-            if (tu_edpt_dir(endpoint->bEndpointAddress) == TUSB_DIR_IN) {
-                if (endpoint_in) return false;
-                endpoint_in = endpoint;
-            } else {
-                if (endpoint_out) return false;
-                endpoint_out = endpoint;
-            }
-        } else if (!fixed_profile && cursor[1] == TUSB_DESC_CS_ENDPOINT && length >= 4 &&
-                   cursor[2] == MIDI_CS_ENDPOINT_GENERAL) {
-            if (cursor[3] > 16 || length < (uint8_t)(4 + cursor[3])) return false;
-            if (tu_edpt_dir(previous_endpoint) == TUSB_DIR_IN) input_cables = cursor[3];
-            else output_cables = cursor[3];
-        }
-        cursor += length;
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    (void)tuh_vid_pid_get(dev_addr, &vid, &pid);
+    midi_host_interface_info_t parsed;
+    if (!midi_host_parse_interface(vid, pid, (const uint8_t *)interface,
+                                   max_len, &parsed)) {
+        return false;
     }
-
-    if (!endpoint_in || !endpoint_out || input_cables == 0 || output_cables == 0) return false;
+    const uint8_t *raw_descriptors = (const uint8_t *)interface;
+    const tusb_desc_endpoint_t *endpoint_in = (const tusb_desc_endpoint_t *)(
+        const void *)(raw_descriptors + parsed.endpoint_in_offset);
+    const tusb_desc_endpoint_t *endpoint_out = (const tusb_desc_endpoint_t *)(
+        const void *)(raw_descriptors + parsed.endpoint_out_offset);
     if (!tuh_edpt_open(dev_addr, endpoint_in) || !tuh_edpt_open(dev_addr, endpoint_out)) {
         return false;
     }
@@ -150,15 +110,15 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
     memset(&context, 0, sizeof(context));
     context.active = true;
     context.dev_addr = dev_addr;
-    context.interface_number = interface->bInterfaceNumber;
-    context.endpoint_in = endpoint_in->bEndpointAddress;
-    context.endpoint_out = endpoint_out->bEndpointAddress;
-    context.input_cables = input_cables;
-    context.output_cables = output_cables;
-    context.endpoint_size = endpoint_in->wMaxPacketSize;
+    context.interface_number = parsed.interface_number;
+    context.endpoint_in = parsed.endpoint_in;
+    context.endpoint_out = parsed.endpoint_out;
+    context.input_cables = parsed.input_cables;
+    context.output_cables = parsed.output_cables;
+    context.endpoint_size = parsed.endpoint_size_in;
     uint32_t info = ((uint32_t)context.interface_number << 24) |
-                    ((uint32_t)input_cables << 16) |
-                    ((uint32_t)output_cables << 8) |
+                    ((uint32_t)parsed.input_cables << 16) |
+                    ((uint32_t)parsed.output_cables << 8) |
                     context.endpoint_in;
     __atomic_store_n(&published_info, info, __ATOMIC_RELAXED);
     __atomic_store_n(&published_endpoint_out, context.endpoint_out, __ATOMIC_RELAXED);

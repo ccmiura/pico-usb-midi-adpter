@@ -18,3 +18,11 @@ add_executable(test_midi_packet_queue
 )
 target_include_directories(test_midi_packet_queue PRIVATE ..)
 add_test(NAME midi_packet_queue COMMAND test_midi_packet_queue)
+
+add_executable(test_midi_host_descriptor
+    test_midi_host_descriptor.c
+    ../midi_host_descriptor.c
+    ../midi_profiles.c
+)
+target_include_directories(test_midi_host_descriptor PRIVATE ..)
+add_test(NAME midi_host_descriptor COMMAND test_midi_host_descriptor)
