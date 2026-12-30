@@ -26,3 +26,10 @@ add_executable(test_midi_host_descriptor
 )
 target_include_directories(test_midi_host_descriptor PRIVATE ..)
 add_test(NAME midi_host_descriptor COMMAND test_midi_host_descriptor)
+
+add_executable(test_midi_recovery
+    test_midi_recovery.c
+    ../midi_recovery.c
+)
+target_include_directories(test_midi_recovery PRIVATE ..)
+add_test(NAME midi_recovery COMMAND test_midi_recovery)

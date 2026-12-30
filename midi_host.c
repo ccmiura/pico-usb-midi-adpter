@@ -1,15 +1,22 @@
 #include "midi_host.h"
 #include "midi_host_descriptor.h"
 #include "midi_packet_queue.h"
+#include "midi_recovery.h"
 
 #include <string.h>
 #include "tusb.h"
 #include "class/audio/audio.h"
 #include "class/midi/midi.h"
+#include "host/hcd.h"
 #include "host/usbh_pvt.h"
+#include "pio_usb_ll.h"
 
 #define MIDI_EP_BUFFER_SIZE 64u
 #define MIDI_MAX_PACKETS_PER_TRANSFER (MIDI_EP_BUFFER_SIZE / 4u)
+#define MIDI_STALL_CLEAR_MAX_ATTEMPTS 3u
+#define MIDI_STALL_PENDING_IN 0x01u
+#define MIDI_STALL_PENDING_OUT 0x02u
+#define PIO_USB_RHPORT_OFFSET 1u
 
 // PC->synth is produced on core 0 and consumed on the host core.
 static midi_packet_queue_t to_host;
@@ -22,10 +29,14 @@ typedef struct {
     bool in_busy;
     bool out_busy;
     bool in_waiting;
+    bool in_blocked;
+    bool out_blocked;
     uint8_t dev_addr;
     uint8_t interface_number;
     uint8_t endpoint_in;
     uint8_t endpoint_out;
+    tusb_desc_endpoint_t endpoint_desc_in;
+    tusb_desc_endpoint_t endpoint_desc_out;
     uint8_t input_cables;
     uint8_t output_cables;
     uint16_t endpoint_size;
@@ -33,6 +44,11 @@ typedef struct {
     uint8_t tx_buffer[MIDI_EP_BUFFER_SIZE] __attribute__((aligned(4)));
     uint8_t tx_packet_count;
     uint32_t tx_start_tail;
+    uint8_t stall_pending;
+    uint8_t stall_clear_endpoint;
+    uint8_t stall_clear_attempts_in;
+    uint8_t stall_clear_attempts_out;
+    bool stall_clear_inflight;
 } midi_host_context_t;
 
 static midi_host_context_t context;
@@ -40,6 +56,71 @@ static volatile uint32_t published_info;
 static volatile uint8_t published_endpoint_out;
 static volatile bool published_active;
 static volatile bool reset_pc_session_requested;
+
+static void midi_host_stall_clear_complete(tuh_xfer_t *transfer);
+
+static bool midi_host_request_stall_clear(uint8_t endpoint) {
+    tusb_control_request_t request = {0};
+    request.bmRequestType_bit.direction = TUSB_DIR_OUT;
+    request.bmRequestType_bit.type = TUSB_REQ_TYPE_STANDARD;
+    request.bmRequestType_bit.recipient = TUSB_REQ_RCPT_ENDPOINT;
+    request.bRequest = TUSB_REQ_CLEAR_FEATURE;
+    request.wValue = TUSB_REQ_FEATURE_EDPT_HALT;
+    request.wIndex = endpoint;
+
+    tuh_xfer_t transfer = {
+        .daddr = context.dev_addr,
+        .ep_addr = 0,
+        .setup = &request,
+        .complete_cb = midi_host_stall_clear_complete,
+        .user_data = endpoint,
+    };
+    if (!tuh_control_xfer(&transfer)) return false;
+    context.stall_clear_endpoint = endpoint;
+    context.stall_clear_inflight = true;
+    return true;
+}
+
+static bool midi_host_reopen_endpoint(uint8_t dev_addr, uint8_t endpoint) {
+    uint8_t rhport = usbh_get_rhport(dev_addr);
+    if (rhport < PIO_USB_RHPORT_OFFSET) return false;
+    const tusb_desc_endpoint_t *descriptor = endpoint == context.endpoint_in
+        ? &context.endpoint_desc_in : &context.endpoint_desc_out;
+    uint8_t pio_root = (uint8_t)(rhport - PIO_USB_RHPORT_OFFSET);
+    if (!pio_usb_host_endpoint_close(pio_root, dev_addr, endpoint)) return false;
+    return hcd_edpt_open(rhport, dev_addr, descriptor);
+}
+
+static void midi_host_stall_clear_complete(tuh_xfer_t *transfer) {
+    uint8_t endpoint = (uint8_t)transfer->user_data;
+    context.stall_clear_inflight = false;
+    if (!context.active || transfer->daddr != context.dev_addr ||
+        endpoint != context.stall_clear_endpoint) {
+        return;
+    }
+
+    bool recovered = transfer->result == XFER_RESULT_SUCCESS &&
+                     midi_host_reopen_endpoint(transfer->daddr, endpoint);
+    uint8_t pending_bit = endpoint == context.endpoint_in
+        ? MIDI_STALL_PENDING_IN : MIDI_STALL_PENDING_OUT;
+    uint8_t *attempts = endpoint == context.endpoint_in
+        ? &context.stall_clear_attempts_in : &context.stall_clear_attempts_out;
+    if (recovered) {
+        context.stall_pending &= (uint8_t)~pending_bit;
+        *attempts = 0;
+        if (endpoint == context.endpoint_in) {
+            context.in_blocked = false;
+            context.in_waiting = true;
+        } else {
+            context.out_blocked = false;
+        }
+    } else {
+        ++(*attempts);
+        if (!midi_recovery_should_retry_clear(*attempts, MIDI_STALL_CLEAR_MAX_ATTEMPTS)) {
+            context.stall_pending &= (uint8_t)~pending_bit;
+        }
+    }
+}
 
 bool midi_host_send_packet(const uint8_t packet[4]) {
     if (!__atomic_load_n(&published_active, __ATOMIC_ACQUIRE)) return false;
@@ -114,6 +195,8 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
     context.interface_number = parsed.interface_number;
     context.endpoint_in = parsed.endpoint_in;
     context.endpoint_out = parsed.endpoint_out;
+    context.endpoint_desc_in = *endpoint_in;
+    context.endpoint_desc_out = *endpoint_out;
     context.input_cables = parsed.input_cables;
     context.output_cables = parsed.output_cables;
     context.endpoint_size = parsed.endpoint_size_in;
@@ -129,7 +212,7 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
 
 static bool start_input_transfer(void) {
     if (!context.active || !context.configured || context.in_busy ||
-        context.endpoint_in == 0 ||
+        context.in_blocked || context.endpoint_in == 0 ||
         MIDI_PACKET_QUEUE_CAPACITY - midi_packet_queue_count(&to_device) <
             MIDI_MAX_PACKETS_PER_TRANSFER) {
         context.in_waiting = true;
@@ -162,24 +245,38 @@ static bool midi_host_xfer_cb(uint8_t dev_addr, uint8_t endpoint,
 
     if (endpoint == context.endpoint_in) {
         context.in_busy = false;
-        if (result == XFER_RESULT_SUCCESS) {
+        bool stalled = result == XFER_RESULT_STALLED;
+        midi_recovery_action_t action = midi_recovery_decide(
+            result == XFER_RESULT_SUCCESS, stalled, !stalled);
+        if (action == MIDI_RECOVERY_COMPLETE) {
             uint32_t complete_bytes = transferred & ~3u;
             for (uint32_t offset = 0; offset < complete_bytes; offset += 4) {
                 if ((context.rx_buffer[offset] >> 4) >= context.input_cables) continue;
                 if (!midi_packet_queue_push(&to_device, &context.rx_buffer[offset])) break;
             }
             (void)start_input_transfer();
-        } else {
+        } else if (action == MIDI_RECOVERY_RETRY) {
             context.in_waiting = true;
+            (void)start_input_transfer();
+        } else {
+            context.in_waiting = false;
+            context.in_blocked = true;
+            context.stall_pending |= MIDI_STALL_PENDING_IN;
         }
         return true;
     }
 
     if (endpoint == context.endpoint_out) {
         context.out_busy = false;
-        if (result == XFER_RESULT_SUCCESS) {
+        bool stalled = result == XFER_RESULT_STALLED;
+        midi_recovery_action_t action = midi_recovery_decide(
+            result == XFER_RESULT_SUCCESS, stalled, !stalled);
+        if (action == MIDI_RECOVERY_COMPLETE) {
             (void)midi_packet_queue_consume_if_tail(
                 &to_host, context.tx_start_tail, context.tx_packet_count);
+        } else if (action == MIDI_RECOVERY_BLOCKED) {
+            context.out_blocked = true;
+            context.stall_pending |= MIDI_STALL_PENDING_OUT;
         }
         context.tx_packet_count = 0;
         return true;
@@ -215,9 +312,15 @@ void midi_host_task(void) {
     }
     if (!context.active || !context.configured) return;
 
+    if (context.stall_pending != 0u && !context.stall_clear_inflight) {
+        uint8_t endpoint = (context.stall_pending & MIDI_STALL_PENDING_IN) != 0u
+            ? context.endpoint_in : context.endpoint_out;
+        (void)midi_host_request_stall_clear(endpoint);
+    }
+
     if (context.in_waiting && !context.in_busy) (void)start_input_transfer();
 
-    if (context.out_busy || context.endpoint_out == 0) return;
+    if (context.out_busy || context.out_blocked || context.endpoint_out == 0) return;
     uint32_t available = midi_packet_queue_count(&to_host);
     if (available == 0) return;
 

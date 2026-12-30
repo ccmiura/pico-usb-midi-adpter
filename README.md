@@ -32,7 +32,8 @@ packet queue have native C tests that do not require the Pico SDK or hardware.
 They cover fixed and descriptor-reported cable counts, stopping at the next
 interface, FIFO ordering, capacity rejection, ring wraparound, and clearing
 queued packets, including completion callbacks from transfers invalidated by
-a session reset:
+a session reset. Recovery tests cover successful transfers, ordinary failures,
+and endpoint STALL handling:
 
 ```sh
 cmake -S tests -B build-tests
@@ -87,8 +88,14 @@ confirmation on Windows 11 and hardware.
    SysEx data. Verify each Jack label against the physical port mapping.
 5. Repeat with UM-1, then unplug/reconnect both devices and check recovery.
 
+For a STALL, the Host driver sends the standard `CLEAR_FEATURE(ENDPOINT_HALT)`
+request. After it succeeds, the PIO-USB endpoint is closed and reopened to
+reset its data toggle before transfers resume. The clear request is retried up
+to three times; an endpoint remains blocked if recovery fails and needs a
+device reconnect. Other transfer failures are retried while retaining queued
+MIDI packets.
+
 The firmware build has been checked. Hardware enumeration, Windows port
 names, MIDI transfer, VBUS current, and repeated hot-plug behavior still
-require physical-device verification. Endpoint stall recovery is not yet
-implemented; transfer errors currently leave the affected endpoint retrying
-or waiting and need hardware testing and follow-up handling.
+require physical-device verification. STALL recovery and the three-attempt
+failure path also need verification with a device that actually stalls.
