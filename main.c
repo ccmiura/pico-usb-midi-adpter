@@ -23,7 +23,8 @@ static void host_task(void) {
     tuh_init(1);
 
     for (;;) {
-        tuh_task();
+        // Keep the router running even when TinyUSB has no host event queued.
+        tuh_task_ext(0, false);
         midi_host_task();
     }
 }
@@ -40,7 +41,8 @@ int main(void) {
     tusb_init(0, &device_init);
 
     for (;;) {
-        tud_task();
+        // Route MIDI packets even while the device event queue is empty.
+        tud_task_ext(0, false);
 
         uint8_t packet[4];
         if (tud_midi_n_mounted(0)) {
