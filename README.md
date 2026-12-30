@@ -1,13 +1,20 @@
 # Pico MIDI Adapter
 
-RP2350-USB-A prototype for a USB MIDI bridge. The current firmware is a
-Phase 2 probe: the native USB controller exposes one CDC diagnostic interface
-and one bidirectional USB-MIDI interface to the PC. PIO-USB on GPIO 12/13
-enumerates one downstream USB device and reports its VID/PID over CDC.
+RP2350-USB-A prototype for a USB MIDI bridge. The native USB controller
+exposes CDC diagnostics and six USB-MIDI Cable ports to the PC. PIO-USB on
+GPIO 12/13 enumerates a downstream device. A project-owned TinyUSB Host class
+driver parses its MIDI Streaming interface and relays complete four-byte
+USB-MIDI event packets in both directions.
 
-This firmware does not yet open downstream MIDI endpoints or route MIDI data.
-TinyUSB 0.18.0 in Pico SDK 2.2.0 has a MIDI device class, but no MIDI host
-class, so that layer is a separate implementation task.
+The Host class extension uses TinyUSB 0.18.0's application class-driver API
+and private `usbh_pvt.h` interface, so it is deliberately pinned to the SDK
+TinyUSB version above. It binds one downstream MIDI Streaming interface with
+one Bulk IN and one Bulk OUT endpoint. Cable counts come from class-specific
+endpoint descriptors, except for known Roland fixed-endpoint profiles: SC-8850
+(0582:0003, interface 2, six cables) and UM-1 (0582:0009, interface 2, one
+cable). These profiles follow the Linux kernel's `quirks-table.h` entries.
+Complete event packets are queued in order; bounded queues stop reading from
+the USB endpoint when the opposite side is full.
 
 ## Build environment
 
@@ -17,6 +24,18 @@ class, so that layer is a separate implementation task.
 - Board target: `waveshare_rp2350_usb_a` (`rp2350-arm-s`), matching the
   RP2350-USB-A schematic linked by Spotpear
 - PIO-USB D+: GPIO 12; D- is GPIO 13
+
+## Host-side tests
+
+The fixed-device profile lookup and shared MIDI packet queue have native C
+tests that do not require the Pico SDK or hardware. The queue tests cover FIFO
+ordering, capacity rejection, ring wraparound, and clearing queued packets:
+
+```sh
+cmake -S tests -B build-tests
+cmake --build build-tests
+ctest --test-dir build-tests --output-on-failure
+```
 
 Build with:
 
@@ -45,21 +64,28 @@ the Type-C VBUS and downstream Type-A VBUS on the VSYS supply net; it does not
 show a separate VBUS load switch. Verify the actual board revision and measure
 the Type-A VBUS/current behavior before connecting a bus-powered device.
 
-The PC-side VID/PID (`CAFE:4067`) is for this probe only. The CDC interface is
-diagnostic; the MIDI interface is a basic single-cable endpoint pair and is
-not the final SC-8850/UM-1 descriptor layout.
+The PC-side VID/PID (`CAFE:4067`) is for this prototype only. The CDC
+interface is diagnostic. The MIDI interface always exposes six cables with
+Jack strings for SC-8850 PART A-D and MIDI OUT 1-2. This fixed maximum keeps
+the PC-side descriptor stable across downstream device changes. With a
+one-cable UM-1, only cable 0 is forwarded and the other five cables are
+ignored. Windows port names and the SC-8850 cable-to-port mapping still need
+confirmation on Windows 11 and hardware.
 
-## Phase 2 test sequence
+## Hardware verification sequence
 
-1. Connect Type-C to the PC and confirm one USB device with CDC and MIDI
-   interfaces appears.
-2. Open the CDC diagnostic port, then connect one downstream USB device to
-   Type-A. Confirm its VID/PID is printed.
-3. Unplug and reconnect the downstream device. Confirm removal and re-mount
-   messages without disconnecting the PC-side device.
-4. Test the MIDI interface separately with a MIDI application. No data should
-   be expected to pass through yet.
+1. Check the Type-A VBUS wiring and actual current on this board revision.
+2. Connect Type-C to the PC and confirm one USB device with CDC and six MIDI
+   cables appears. Record the exact Windows MIDI IN/OUT labels.
+3. Open the CDC diagnostic port, then connect SC-8850 to Type-A. Confirm the
+   printed VID/PID, MIDI interface number 2, six input/output cables, and
+   endpoint values.
+4. Test each SC-8850 port in both directions, preserving ordering and long
+   SysEx data. Verify each Jack label against the physical port mapping.
+5. Repeat with UM-1, then unplug/reconnect both devices and check recovery.
 
-The firmware build has been checked. Hardware enumeration, port naming,
-MIDI transfer, VBUS current, and repeated hot-plug behavior still require
-physical-device verification.
+The firmware build has been checked. Hardware enumeration, Windows port
+names, MIDI transfer, VBUS current, and repeated hot-plug behavior still
+require physical-device verification. Endpoint stall recovery is not yet
+implemented; transfer errors currently leave the affected endpoint retrying
+or waiting and need hardware testing and follow-up handling.

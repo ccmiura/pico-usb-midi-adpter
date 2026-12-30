@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.17)
+project(pico_midi_adapter_tests C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+enable_testing()
+
+add_executable(test_midi_profiles
+    test_midi_profiles.c
+    ../midi_profiles.c
+)
+target_include_directories(test_midi_profiles PRIVATE ..)
+add_test(NAME midi_profiles COMMAND test_midi_profiles)
+
+add_executable(test_midi_packet_queue
+    test_midi_packet_queue.c
+    ../midi_packet_queue.c
+)
+target_include_directories(test_midi_packet_queue PRIVATE ..)
+add_test(NAME midi_packet_queue COMMAND test_midi_packet_queue)

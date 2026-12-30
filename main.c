@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "hardware/clocks.h"
+#include "midi_host.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pio_usb.h"
@@ -10,6 +11,8 @@ enum { HOST_EVENT_NONE, HOST_EVENT_MOUNT, HOST_EVENT_UNMOUNT };
 static volatile uint32_t host_event;
 static volatile uint32_t host_vid;
 static volatile uint32_t host_pid;
+static uint8_t pending_device_packet[4];
+static bool pending_device_packet_valid;
 
 static void host_task(void) {
     sleep_ms(10);
@@ -19,7 +22,10 @@ static void host_task(void) {
     tuh_configure(1, TUH_CFGID_RPI_PIO_USB_CONFIGURATION, &configuration);
     tuh_init(1);
 
-    for (;;) tuh_task();
+    for (;;) {
+        tuh_task();
+        midi_host_task();
+    }
 }
 
 int main(void) {
@@ -36,6 +42,20 @@ int main(void) {
     for (;;) {
         tud_task();
 
+        uint8_t packet[4];
+        if (tud_midi_n_mounted(0)) {
+            while (midi_host_send_ready() && tud_midi_n_packet_read(0, packet)) {
+                (void)midi_host_send_packet(packet);
+            }
+            if (!pending_device_packet_valid) {
+                pending_device_packet_valid = midi_host_receive_packet(pending_device_packet);
+            }
+            if (pending_device_packet_valid &&
+                tud_midi_n_packet_write(0, pending_device_packet)) {
+                pending_device_packet_valid = false;
+            }
+        }
+
         uint32_t event = __atomic_exchange_n(&host_event, HOST_EVENT_NONE, __ATOMIC_ACQ_REL);
         if (event == HOST_EVENT_MOUNT) {
             char line[48];
@@ -44,7 +64,23 @@ int main(void) {
             if (length > 0 && tud_cdc_connected()) {
                 (void)tud_cdc_write(line, (uint32_t)length);
             }
+            uint8_t interface_number, input_cables, output_cables, endpoint_in, endpoint_out;
+            if (midi_host_get_info(&interface_number, &input_cables, &output_cables,
+                                   &endpoint_in, &endpoint_out)) {
+                char midi_line[64];
+                int midi_length = snprintf(midi_line, sizeof midi_line,
+                    "MIDI if=%u cables=%u/%u IN=%02x OUT=%02x\r\n",
+                    interface_number, input_cables, output_cables, endpoint_in, endpoint_out);
+                if (midi_length > 0 && tud_cdc_connected()) {
+                    (void)tud_cdc_write(midi_line, (uint32_t)midi_length);
+                }
+            } else if (tud_cdc_connected()) {
+                static const char no_midi[] = "No USB-MIDI Streaming interface\r\n";
+                (void)tud_cdc_write(no_midi, sizeof no_midi - 1);
+            }
         } else if (event == HOST_EVENT_UNMOUNT) {
+            pending_device_packet_valid = false;
+            midi_host_discard_received();
             static const char line[] = "PIO-USB device removed\r\n";
             if (tud_cdc_connected()) (void)tud_cdc_write(line, sizeof(line) - 1);
         }
@@ -75,4 +111,13 @@ void tud_cdc_rx_cb(uint8_t interface_number) {
         (void)tud_cdc_write(buffer, count);
     }
     tud_cdc_write_flush();
+}
+
+void tud_midi_rx_cb(uint8_t interface_number) {
+    (void)interface_number;
+}
+
+void tud_umount_cb(void) {
+    pending_device_packet_valid = false;
+    midi_host_reset_pc_session();
 }
