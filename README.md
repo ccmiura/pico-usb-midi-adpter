@@ -31,7 +31,8 @@ The fixed-device profile lookup, MIDI interface descriptor parser, and shared
 packet queue have native C tests that do not require the Pico SDK or hardware.
 They cover fixed and descriptor-reported cable counts, stopping at the next
 interface, FIFO ordering, capacity rejection, ring wraparound, and clearing
-queued packets:
+queued packets, including completion callbacks from transfers invalidated by
+a session reset:
 
 ```sh
 cmake -S tests -B build-tests

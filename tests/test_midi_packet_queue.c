@@ -61,5 +61,27 @@ int main(void) {
     expect(midi_packet_queue_count(&queue) == 0, "clear discards queued packets");
     expect(!midi_packet_queue_pop(&queue, packet), "cleared queue cannot be popped");
 
+    make_packet(3000, packet);
+    expect(midi_packet_queue_push(&queue, packet), "push packet for in-flight transfer");
+    uint32_t transfer_tail = __atomic_load_n(&queue.tail, __ATOMIC_ACQUIRE);
+    midi_packet_queue_clear(&queue);
+    make_packet(3001, packet);
+    expect(midi_packet_queue_push(&queue, packet), "push new-session packet after clear");
+    expect(!midi_packet_queue_consume_if_tail(&queue, transfer_tail, 1),
+           "old transfer completion cannot consume new-session packet");
+    expect(midi_packet_queue_pop(&queue, packet), "new-session packet remains queued");
+    uint8_t expected[4];
+    make_packet(3001, expected);
+    expect(memcmp(packet, expected, sizeof packet) == 0,
+           "new-session packet bytes are preserved");
+
+    make_packet(3002, packet);
+    expect(midi_packet_queue_push(&queue, packet), "push packet for successful completion");
+    transfer_tail = __atomic_load_n(&queue.tail, __ATOMIC_ACQUIRE);
+    expect(midi_packet_queue_consume_if_tail(&queue, transfer_tail, 1),
+           "successful transfer consumes its original packet");
+    expect(midi_packet_queue_count(&queue) == 0,
+           "successful completion leaves no stale packet");
+
     return failed ? 1 : 0;
 }

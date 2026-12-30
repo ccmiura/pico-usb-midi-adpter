@@ -38,6 +38,16 @@ bool midi_packet_queue_pop(midi_packet_queue_t *queue, uint8_t packet[4]) {
     return true;
 }
 
+bool midi_packet_queue_consume_if_tail(midi_packet_queue_t *queue,
+                                       uint32_t expected_tail,
+                                       uint32_t packet_count) {
+    uint32_t head = __atomic_load_n(&queue->head, __ATOMIC_ACQUIRE);
+    if (head - expected_tail < packet_count) return false;
+    return __atomic_compare_exchange_n(&queue->tail, &expected_tail,
+                                       expected_tail + packet_count, false,
+                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
 void midi_packet_queue_clear(midi_packet_queue_t *queue) {
     uint32_t head = __atomic_load_n(&queue->head, __ATOMIC_ACQUIRE);
     __atomic_store_n(&queue->tail, head, __ATOMIC_RELEASE);

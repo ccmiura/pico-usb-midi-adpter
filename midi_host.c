@@ -32,6 +32,7 @@ typedef struct {
     uint8_t rx_buffer[MIDI_EP_BUFFER_SIZE] __attribute__((aligned(4)));
     uint8_t tx_buffer[MIDI_EP_BUFFER_SIZE] __attribute__((aligned(4)));
     uint8_t tx_packet_count;
+    uint32_t tx_start_tail;
 } midi_host_context_t;
 
 static midi_host_context_t context;
@@ -177,10 +178,8 @@ static bool midi_host_xfer_cb(uint8_t dev_addr, uint8_t endpoint,
     if (endpoint == context.endpoint_out) {
         context.out_busy = false;
         if (result == XFER_RESULT_SUCCESS) {
-            for (uint8_t i = 0; i < context.tx_packet_count; ++i) {
-                uint8_t discarded[4];
-                (void)midi_packet_queue_pop(&to_host, discarded);
-            }
+            (void)midi_packet_queue_consume_if_tail(
+                &to_host, context.tx_start_tail, context.tx_packet_count);
         }
         context.tx_packet_count = 0;
         return true;
@@ -225,6 +224,7 @@ void midi_host_task(void) {
     uint32_t packets = available;
     if (packets > MIDI_MAX_PACKETS_PER_TRANSFER) packets = MIDI_MAX_PACKETS_PER_TRANSFER;
     uint32_t tail = __atomic_load_n(&to_host.tail, __ATOMIC_RELAXED);
+    context.tx_start_tail = tail;
     for (uint32_t i = 0; i < packets; ++i) {
         memcpy(&context.tx_buffer[i * 4],
                to_host.packets[(tail + i) & (MIDI_PACKET_QUEUE_CAPACITY - 1u)], 4);
