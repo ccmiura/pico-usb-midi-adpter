@@ -1,6 +1,7 @@
 #include "midi_host.h"
 #include "midi_host_descriptor.h"
 #include "midi_packet_queue.h"
+#include "midi_route.h"
 #include "midi_recovery.h"
 
 #include <string.h>
@@ -122,12 +123,15 @@ static void midi_host_stall_clear_complete(tuh_xfer_t *transfer) {
     }
 }
 
-bool midi_host_send_packet(const uint8_t packet[4]) {
-    if (!__atomic_load_n(&published_active, __ATOMIC_ACQUIRE)) return false;
+midi_route_result_t midi_host_send_packet(const uint8_t packet[4]) {
+    bool active = __atomic_load_n(&published_active, __ATOMIC_ACQUIRE);
     uint32_t info = __atomic_load_n(&published_info, __ATOMIC_RELAXED);
     uint8_t output_cables = (uint8_t)(info >> 8);
-    if ((packet[0] >> 4) >= output_cables) return false;
-    return midi_packet_queue_push(&to_host, packet);
+    bool has_space = midi_packet_queue_count(&to_host) < MIDI_PACKET_QUEUE_CAPACITY;
+    midi_route_result_t result = midi_route_decide(
+        active, has_space, (uint8_t)(packet[0] >> 4), output_cables);
+    if (result != MIDI_ROUTE_QUEUED) return result;
+    return midi_packet_queue_push(&to_host, packet) ? MIDI_ROUTE_QUEUED : MIDI_ROUTE_RETRY;
 }
 
 bool midi_host_receive_packet(uint8_t packet[4]) {

@@ -33,3 +33,10 @@ add_executable(test_midi_recovery
 )
 target_include_directories(test_midi_recovery PRIVATE ..)
 add_test(NAME midi_recovery COMMAND test_midi_recovery)
+
+add_executable(test_midi_route
+    test_midi_route.c
+    ../midi_route.c
+)
+target_include_directories(test_midi_route PRIVATE ..)
+add_test(NAME midi_route COMMAND test_midi_route)

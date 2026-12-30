@@ -34,7 +34,8 @@ interface, rejecting unsupported endpoint counts and addresses, FIFO ordering,
 capacity rejection, ring wraparound, and clearing
 queued packets, including completion callbacks from transfers invalidated by
 a session reset. Recovery tests cover successful transfers, ordinary failures,
-and endpoint STALL handling:
+and endpoint STALL handling. Routing tests cover queue backpressure, temporary
+downstream unavailability, and unsupported cables:
 
 ```sh
 cmake -S tests -B build-tests
@@ -100,3 +101,5 @@ The firmware build has been checked. Hardware enumeration, Windows port
 names, MIDI transfer, VBUS current, and repeated hot-plug behavior still
 require physical-device verification. STALL recovery and the three-attempt
 failure path also need verification with a device that actually stalls.
+PC-originated packets are held until the downstream queue accepts them; cables
+not supported by the connected device are deliberately discarded.

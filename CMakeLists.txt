@@ -44,7 +44,7 @@ target_sources(tinyusb_host_base INTERFACE
     ${TINYUSB_SOURCE_DIR}/portable/raspberrypi/pio_usb/hcd_pio_usb.c)
 
 add_executable(${PROJECT_NAME} main.c midi_host.c midi_host_descriptor.c midi_profiles.c
-    midi_packet_queue.c midi_recovery.c usb_descriptors.c)
+    midi_packet_queue.c midi_recovery.c midi_route.c usb_descriptors.c)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE
     pico_stdlib pico_multicore tinyusb_device tinyusb_host pico_pio_usb)

@@ -2,9 +2,10 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "midi_route.h"
 
 // Queue complete USB-MIDI 1.0 event packets without changing their cable/CIN.
-bool midi_host_send_packet(const uint8_t packet[4]);
+midi_route_result_t midi_host_send_packet(const uint8_t packet[4]);
 bool midi_host_receive_packet(uint8_t packet[4]);
 bool midi_host_send_ready(void);
 void midi_host_discard_received(void);

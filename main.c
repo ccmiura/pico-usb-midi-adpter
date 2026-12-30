@@ -11,6 +11,8 @@ enum { HOST_EVENT_NONE, HOST_EVENT_MOUNT, HOST_EVENT_UNMOUNT };
 static volatile uint32_t host_event;
 static volatile uint32_t host_vid;
 static volatile uint32_t host_pid;
+static uint8_t pending_host_packet[4];
+static bool pending_host_packet_valid;
 static uint8_t pending_device_packet[4];
 static bool pending_device_packet_valid;
 
@@ -44,10 +46,19 @@ int main(void) {
         // Route MIDI packets even while the device event queue is empty.
         tud_task_ext(0, false);
 
-        uint8_t packet[4];
         if (tud_midi_n_mounted(0)) {
-            while (midi_host_send_ready() && tud_midi_n_packet_read(0, packet)) {
-                (void)midi_host_send_packet(packet);
+            for (;;) {
+                if (!pending_host_packet_valid) {
+                    if (!midi_host_send_ready() ||
+                        !tud_midi_n_packet_read(0, pending_host_packet)) {
+                        break;
+                    }
+                    pending_host_packet_valid = true;
+                }
+
+                midi_route_result_t result = midi_host_send_packet(pending_host_packet);
+                if (result == MIDI_ROUTE_RETRY) break;
+                pending_host_packet_valid = false;
             }
             if (!pending_device_packet_valid) {
                 pending_device_packet_valid = midi_host_receive_packet(pending_device_packet);
@@ -120,6 +131,7 @@ void tud_midi_rx_cb(uint8_t interface_number) {
 }
 
 void tud_umount_cb(void) {
+    pending_host_packet_valid = false;
     pending_device_packet_valid = false;
     midi_host_reset_pc_session();
 }
