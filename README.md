@@ -30,7 +30,8 @@ the USB endpoint when the opposite side is full.
 The fixed-device profile lookup, MIDI interface descriptor parser, and shared
 packet queue have native C tests that do not require the Pico SDK or hardware.
 They cover fixed and descriptor-reported cable counts, stopping at the next
-interface, FIFO ordering, capacity rejection, ring wraparound, and clearing
+interface, rejecting unsupported endpoint counts and addresses, FIFO ordering,
+capacity rejection, ring wraparound, and clearing
 queued packets, including completion callbacks from transfers invalidated by
 a session reset. Recovery tests cover successful transfers, ordinary failures,
 and endpoint STALL handling:

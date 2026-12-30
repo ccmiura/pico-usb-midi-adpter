@@ -18,7 +18,8 @@ bool midi_host_parse_interface(uint16_t vid, uint16_t pid,
     if (!descriptors || !info || length < 9u ||
         descriptors[0] < 9u || descriptors[1] != USB_DESC_INTERFACE ||
         descriptors[5] != USB_CLASS_AUDIO ||
-        descriptors[6] != USB_SUBCLASS_MIDI_STREAMING || descriptors[3] != 0u) {
+        descriptors[6] != USB_SUBCLASS_MIDI_STREAMING || descriptors[3] != 0u ||
+        descriptors[4] != 2u) {
         return false;
     }
 
@@ -40,7 +41,8 @@ bool midi_host_parse_interface(uint16_t vid, uint16_t pid,
 
         if (descriptor[1] == USB_DESC_ENDPOINT) {
             if (descriptor_length < 7u ||
-                (descriptor[3] & USB_TRANSFER_TYPE_MASK) != USB_TRANSFER_TYPE_BULK) {
+                (descriptor[3] & USB_TRANSFER_TYPE_MASK) != USB_TRANSFER_TYPE_BULK ||
+                (descriptor[2] & 0x70u) != 0u || (descriptor[2] & 0x0fu) == 0u) {
                 return false;
             }
             uint16_t endpoint_size = (uint16_t)(descriptor[4] |

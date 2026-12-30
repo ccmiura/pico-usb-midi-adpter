@@ -76,6 +76,42 @@ int main(void) {
                                       sizeof wrong_class, &info),
            "rejects non-audio interface");
 
+    uint8_t unexpected_endpoint_count[sizeof generic_interface];
+    for (size_t i = 0; i < sizeof generic_interface; ++i) {
+        unexpected_endpoint_count[i] = generic_interface[i];
+    }
+    unexpected_endpoint_count[4] = 3;
+    expect(!midi_host_parse_interface(0x1234, 0x5678, unexpected_endpoint_count,
+                                      sizeof unexpected_endpoint_count, &info),
+           "rejects interface endpoint counts outside the supported pair");
+
+    uint8_t endpoint_zero[sizeof generic_interface];
+    for (size_t i = 0; i < sizeof generic_interface; ++i) {
+        endpoint_zero[i] = generic_interface[i];
+    }
+    endpoint_zero[11] = 0x00;
+    expect(!midi_host_parse_interface(0x1234, 0x5678, endpoint_zero,
+                                      sizeof endpoint_zero, &info),
+           "rejects endpoint zero on a MIDI data interface");
+
+    uint8_t reserved_endpoint_bits[sizeof generic_interface];
+    for (size_t i = 0; i < sizeof generic_interface; ++i) {
+        reserved_endpoint_bits[i] = generic_interface[i];
+    }
+    reserved_endpoint_bits[11] = 0x11;
+    expect(!midi_host_parse_interface(0x1234, 0x5678, reserved_endpoint_bits,
+                                      sizeof reserved_endpoint_bits, &info),
+           "rejects reserved endpoint address bits");
+
+    uint8_t non_bulk_endpoint[sizeof generic_interface];
+    for (size_t i = 0; i < sizeof generic_interface; ++i) {
+        non_bulk_endpoint[i] = generic_interface[i];
+    }
+    non_bulk_endpoint[12] = 3;
+    expect(!midi_host_parse_interface(0x1234, 0x5678, non_bulk_endpoint,
+                                      sizeof non_bulk_endpoint, &info),
+           "rejects non-bulk MIDI endpoints");
+
     uint8_t duplicate_endpoint[sizeof generic_interface + 7];
     for (size_t i = 0; i < sizeof generic_interface; ++i) {
         duplicate_endpoint[i] = generic_interface[i];
