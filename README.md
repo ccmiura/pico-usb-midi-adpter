@@ -28,6 +28,22 @@ the USB endpoint when the opposite side is full.
   RP2350-USB-A schematic linked by Spotpear
 - PIO-USB D+: GPIO 12; D- is GPIO 13
 
+## Optional OLED status display
+
+An optional SSD1306-compatible 128×64 I2C OLED is supported at address
+`0x3C`, using I2C0 at 100 kHz. Wire module GND to GND, VCC to 3.3 V,
+SCL to GP29, and SDA to GP28. The display shows the downstream device and
+MIDI-ready state, with six indicators that briefly light when MIDI packets
+pass on the corresponding cable in either direction.
+
+The initial screen is transferred one 128-column page per main-loop OLED
+step. Runtime changes use 16-column chunks, with one OLED step every 10 ms.
+Runtime I2C writes have a 4 ms timeout; startup page writes have a 32 ms
+timeout. If the display is absent or fails to respond, the firmware disables
+OLED updates and continues USB-MIDI operation. OLED support is enabled by
+default and can be excluded at configure time with
+`-DPICO_MIDI_ADAPTER_ENABLE_OLED=OFF`.
+
 ## Host-side tests
 
 The fixed-device profile lookup, MIDI interface descriptor parser, and shared
@@ -38,7 +54,8 @@ capacity rejection, ring wraparound, and clearing
 queued packets, including completion callbacks from transfers invalidated by
 a session reset. Recovery tests cover successful transfers, ordinary failures,
 and endpoint STALL handling. Routing tests cover queue backpressure, temporary
-downstream unavailability, and unsupported cables:
+downstream unavailability, and unsupported cables. The OLED test checks full
+page startup transfers and 16-column incremental updates:
 
 ```sh
 cmake -S tests -B build-tests

@@ -40,3 +40,7 @@ add_executable(test_midi_route
 )
 target_include_directories(test_midi_route PRIVATE ..)
 add_test(NAME midi_route COMMAND test_midi_route)
+
+add_executable(test_oled test_oled.c)
+target_include_directories(test_oled PRIVATE mock ..)
+add_test(NAME oled COMMAND test_oled)
