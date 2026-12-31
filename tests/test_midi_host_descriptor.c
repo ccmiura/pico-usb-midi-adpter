@@ -24,7 +24,7 @@ static const uint8_t generic_interface[] = {
 };
 
 static const uint8_t sc8850_interface[] = {
-    9, 4, 2, 0, 2, 1, 3, 0, 0,
+    9, 4, 2, 0, 2, 0xff, 0xff, 0, 0,
     7, 5, 0x02, 2, 64, 0, 0,
     7, 5, 0x82, 2, 64, 0, 0,
 };
@@ -41,10 +41,13 @@ int main(void) {
 
     expect(midi_host_parse_interface(0x0582, 0x0003, sc8850_interface,
                                      sizeof sc8850_interface, &info),
-           "parses SC-8850 fixed endpoint layout without class cable descriptors");
+           "parses SC-8850 vendor-specific fixed endpoint interface");
     expect(info.interface_number == 2 && info.input_cables == 6 &&
            info.output_cables == 6,
            "uses SC-8850 profile cable counts");
+    expect(!midi_host_parse_interface(0x1234, 0x5678, sc8850_interface,
+                                      sizeof sc8850_interface, &info),
+           "does not accept vendor-specific MIDI interface without a fixed profile");
 
     uint8_t followed_by_other_interface[sizeof generic_interface + 16];
     for (size_t i = 0; i < sizeof generic_interface; ++i) {

@@ -8,11 +8,14 @@ USB-MIDI event packets in both directions.
 
 The Host class extension uses TinyUSB 0.18.0's application class-driver API
 and private `usbh_pvt.h` interface, so it is deliberately pinned to the SDK
-TinyUSB version above. It binds one downstream MIDI Streaming interface with
-one Bulk IN and one Bulk OUT endpoint. Cable counts come from class-specific
-endpoint descriptors, except for known Roland fixed-endpoint profiles: SC-8850
-(0582:0003, interface 2, six cables) and UM-1 (0582:0009, interface 2, one
-cable). These profiles follow the Linux kernel's `quirks-table.h` entries.
+TinyUSB version above. It binds one downstream MIDI interface with one Bulk IN
+and one Bulk OUT endpoint. Cable counts come from class-specific endpoint
+descriptors for standard USB-MIDI interfaces, except for known Roland
+fixed-endpoint profiles: SC-8850 (0582:0003, interface 2, six cables) and UM-1
+(0582:0009, interface 2, one cable). The SC-8850 reports interface 2 as
+vendor-specific (`ff/ff/00` for class/subclass/protocol), so this form is
+accepted only for a matching fixed VID/PID/interface profile. The profiles
+follow the Linux kernel's `quirks-table.h` entries.
 Complete event packets are queued in order; bounded queues stop reading from
 the USB endpoint when the opposite side is full.
 
@@ -70,6 +73,28 @@ the Type-C VBUS and downstream Type-A VBUS on the VSYS supply net; it does not
 show a separate VBUS load switch. Verify the actual board revision and measure
 the Type-A VBUS/current behavior before connecting a bus-powered device.
 
+### Type-A host hot-plug limitation
+
+The RP2350-USB-A schematic linked from Spotpear's user guide also shows R13
+(1.5 kOhm) pulling the USB-A D+ line up to 3.3 V. That is a device-side pull-up.
+PIO-USB host detection interprets the resulting full-speed idle line as an
+attached device, so the firmware can report one attach at startup even with
+nothing plugged in. The permanent pull-up also masks the line transition needed
+to report removal. The current firmware observation (`hcd_attach=1`, then no
+counter change on repeated plug/unplug; `mount=0`) matches this circuit behavior.
+
+This cannot be corrected reliably in firmware while that pull-up remains
+connected: software cannot distinguish the board's own D+ pull-up from a real
+device's pull-up. Host hot-plug requires isolating/removing R13 and providing
+host-side D+/D- pull-downs, or using a board/host interface designed for host
+mode. The current project requirement keeps the board unchanged, so USB-A host
+hot-plug remains blocked pending a hardware decision. Confirm the resistor
+population on the actual board revision before any rework.
+
+References: [Spotpear RP2350-USB-A user guide](https://spotpear.com/index.php/wiki/Raspberry-Pi-Pico-2-RP2350-USB-A.html),
+[linked RP2350-USB-A schematic](https://files.waveshare.com/wiki/RP2350-USB-A/RP2350-USB-A.pdf),
+[RP2350-USB-A D+ pull-up investigation](https://qsantos.fr/2025/11/21/fixing-the-rp2350-usb-a-not-working-as-usb-host/).
+
 The PC-side VID/PID (`CAFE:4067`) is for this prototype only. The CDC
 interface is diagnostic. The MIDI interface always exposes six cables with
 Jack strings for SC-8850 PART A-D and MIDI OUT 1-2. This fixed maximum keeps
@@ -97,9 +122,20 @@ to three times; an endpoint remains blocked if recovery fails and needs a
 device reconnect. Other transfer failures are retried while retaining queued
 MIDI packets.
 
-The firmware build has been checked. Hardware enumeration, Windows port
-names, MIDI transfer, VBUS current, and repeated hot-plug behavior still
-require physical-device verification. STALL recovery and the three-attempt
-failure path also need verification with a device that actually stalls.
+## Hardware verification status (2026-12-31)
+
+Confirmed on the Spotpear RP2350-USB-A with SC-8850 connected at adapter
+startup:
+
+- Windows enumerates the adapter as a USB-MIDI device with six ports and a CDC
+  diagnostic port.
+- PIO-USB enumerates SC-8850 (`0582:0003`). The Host driver opens interface 2
+  with six input and six output cables (`IN=81`, `OUT=01`).
+- MIDI data transfer and sound output were confirmed by the user.
+
+Still unverified: every individual cable in both directions, long SysEx,
+UM-1, Windows port naming, Type-A VBUS/current, and STALL recovery. Hot-plug
+remains limited by the board's D+ pull-up described above; the confirmed
+working setup connected SC-8850 before powering/reconnecting the adapter.
 PC-originated packets are held until the downstream queue accepts them; cables
 not supported by the connected device are deliberately discarded.

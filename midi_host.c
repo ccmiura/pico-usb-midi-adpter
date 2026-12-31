@@ -1,6 +1,7 @@
 #include "midi_host.h"
 #include "midi_host_descriptor.h"
 #include "midi_packet_queue.h"
+#include "midi_profiles.h"
 #include "midi_route.h"
 #include "midi_recovery.h"
 
@@ -53,6 +54,17 @@ typedef struct {
 } midi_host_context_t;
 
 static midi_host_context_t context;
+static uint32_t diag_interface_calls;
+static uint32_t diag_midi_candidates;
+static uint32_t diag_parse_failures;
+static uint32_t diag_endpoint_open_failures;
+static uint32_t diag_opened;
+static uint32_t diag_last_interface;
+static uint32_t diag_last_alternate;
+static uint32_t diag_last_endpoint_count;
+static uint32_t diag_last_descriptor_length;
+static uint32_t diag_interface_word0[8];
+static uint32_t diag_interface_word1[8];
 static volatile uint32_t published_info;
 static volatile uint8_t published_endpoint_out;
 static volatile bool published_active;
@@ -170,18 +182,45 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
                            const tusb_desc_interface_t *interface,
                            uint16_t max_len) {
     (void)rhport;
-    if (interface->bInterfaceClass != TUSB_CLASS_AUDIO ||
-        interface->bInterfaceSubClass != AUDIO_SUBCLASS_MIDI_STREAMING ||
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    (void)tuh_vid_pid_get(dev_addr, &vid, &pid);
+    midi_profile_cables_t profile = {0};
+    bool fixed_profile = midi_profile_get_fixed_cables(
+        vid, pid, interface->bInterfaceNumber, &profile);
+    bool standard_midi_streaming = interface->bInterfaceClass == TUSB_CLASS_AUDIO &&
+        interface->bInterfaceSubClass == AUDIO_SUBCLASS_MIDI_STREAMING;
+    bool fixed_vendor_midi = fixed_profile && interface->bInterfaceClass == 0xffu &&
+        interface->bInterfaceSubClass == 0xffu && interface->bInterfaceProtocol == 0u;
+
+    uint32_t call_index = __atomic_fetch_add(&diag_interface_calls, 1u, __ATOMIC_RELAXED);
+    if (call_index < 8u) {
+        uint32_t word0 = (uint32_t)interface->bInterfaceNumber |
+                         ((uint32_t)interface->bAlternateSetting << 8) |
+                         ((uint32_t)interface->bInterfaceClass << 16) |
+                         ((uint32_t)interface->bInterfaceSubClass << 24);
+        uint32_t word1 = (uint32_t)interface->bInterfaceProtocol |
+                         ((uint32_t)interface->bNumEndpoints << 8) |
+                         ((uint32_t)max_len << 16);
+        __atomic_store_n(&diag_interface_word0[call_index], word0, __ATOMIC_RELAXED);
+        __atomic_store_n(&diag_interface_word1[call_index], word1, __ATOMIC_RELAXED);
+    }
+    if (standard_midi_streaming || fixed_vendor_midi) {
+        __atomic_add_fetch(&diag_midi_candidates, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&diag_last_interface, interface->bInterfaceNumber, __ATOMIC_RELAXED);
+        __atomic_store_n(&diag_last_alternate, interface->bAlternateSetting, __ATOMIC_RELAXED);
+        __atomic_store_n(&diag_last_endpoint_count, interface->bNumEndpoints, __ATOMIC_RELAXED);
+        __atomic_store_n(&diag_last_descriptor_length, max_len, __ATOMIC_RELAXED);
+    }
+    if ((!standard_midi_streaming && !fixed_vendor_midi) ||
         interface->bAlternateSetting != 0 || context.active) {
         return false;
     }
 
-    uint16_t vid = 0;
-    uint16_t pid = 0;
-    (void)tuh_vid_pid_get(dev_addr, &vid, &pid);
     midi_host_interface_info_t parsed;
     if (!midi_host_parse_interface(vid, pid, (const uint8_t *)interface,
                                    max_len, &parsed)) {
+        __atomic_add_fetch(&diag_parse_failures, 1u, __ATOMIC_RELAXED);
         return false;
     }
     const uint8_t *raw_descriptors = (const uint8_t *)interface;
@@ -190,6 +229,7 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
     const tusb_desc_endpoint_t *endpoint_out = (const tusb_desc_endpoint_t *)(
         const void *)(raw_descriptors + parsed.endpoint_out_offset);
     if (!tuh_edpt_open(dev_addr, endpoint_in) || !tuh_edpt_open(dev_addr, endpoint_out)) {
+        __atomic_add_fetch(&diag_endpoint_open_failures, 1u, __ATOMIC_RELAXED);
         return false;
     }
 
@@ -211,6 +251,7 @@ static bool midi_host_open(uint8_t rhport, uint8_t dev_addr,
     __atomic_store_n(&published_info, info, __ATOMIC_RELAXED);
     __atomic_store_n(&published_endpoint_out, context.endpoint_out, __ATOMIC_RELAXED);
     __atomic_store_n(&published_active, true, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&diag_opened, 1u, __ATOMIC_RELAXED);
     return true;
 }
 
@@ -355,4 +396,31 @@ bool midi_host_get_info(uint8_t *interface_number, uint8_t *input_cables,
     if (endpoint_out) *endpoint_out =
         __atomic_load_n(&published_endpoint_out, __ATOMIC_RELAXED);
     return true;
+}
+
+void midi_host_get_diagnostics(midi_host_diagnostics_t *diagnostics) {
+    if (!diagnostics) return;
+    diagnostics->interface_calls = __atomic_load_n(&diag_interface_calls, __ATOMIC_RELAXED);
+    diagnostics->midi_candidates = __atomic_load_n(&diag_midi_candidates, __ATOMIC_RELAXED);
+    diagnostics->parse_failures = __atomic_load_n(&diag_parse_failures, __ATOMIC_RELAXED);
+    diagnostics->endpoint_open_failures =
+        __atomic_load_n(&diag_endpoint_open_failures, __ATOMIC_RELAXED);
+    diagnostics->opened = __atomic_load_n(&diag_opened, __ATOMIC_RELAXED);
+    diagnostics->last_interface = __atomic_load_n(&diag_last_interface, __ATOMIC_RELAXED);
+    diagnostics->last_alternate = __atomic_load_n(&diag_last_alternate, __ATOMIC_RELAXED);
+    diagnostics->last_endpoint_count =
+        __atomic_load_n(&diag_last_endpoint_count, __ATOMIC_RELAXED);
+    diagnostics->last_descriptor_length =
+        __atomic_load_n(&diag_last_descriptor_length, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < 8u; ++i) {
+        uint32_t word0 = __atomic_load_n(&diag_interface_word0[i], __ATOMIC_RELAXED);
+        uint32_t word1 = __atomic_load_n(&diag_interface_word1[i], __ATOMIC_RELAXED);
+        diagnostics->interfaces[i].number = (uint8_t)word0;
+        diagnostics->interfaces[i].alternate = (uint8_t)(word0 >> 8);
+        diagnostics->interfaces[i].class_code = (uint8_t)(word0 >> 16);
+        diagnostics->interfaces[i].subclass = (uint8_t)(word0 >> 24);
+        diagnostics->interfaces[i].protocol = (uint8_t)word1;
+        diagnostics->interfaces[i].endpoint_count = (uint8_t)(word1 >> 8);
+        diagnostics->interfaces[i].descriptor_length = (uint16_t)(word1 >> 16);
+    }
 }

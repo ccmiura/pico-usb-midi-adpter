@@ -17,18 +17,22 @@ bool midi_host_parse_interface(uint16_t vid, uint16_t pid,
                                midi_host_interface_info_t *info) {
     if (!descriptors || !info || length < 9u ||
         descriptors[0] < 9u || descriptors[1] != USB_DESC_INTERFACE ||
-        descriptors[5] != USB_CLASS_AUDIO ||
-        descriptors[6] != USB_SUBCLASS_MIDI_STREAMING || descriptors[3] != 0u ||
-        descriptors[4] != 2u) {
+        descriptors[3] != 0u || descriptors[4] != 2u) {
         return false;
     }
 
     midi_host_interface_info_t parsed = {0};
     parsed.interface_number = descriptors[2];
-    uint8_t previous_endpoint = 0;
     midi_profile_cables_t profile = {0};
     bool fixed_profile = midi_profile_get_fixed_cables(
         vid, pid, parsed.interface_number, &profile);
+    bool standard_midi_streaming = descriptors[5] == USB_CLASS_AUDIO &&
+                                   descriptors[6] == USB_SUBCLASS_MIDI_STREAMING;
+    bool fixed_vendor_midi = fixed_profile && descriptors[5] == 0xffu &&
+                             descriptors[6] == 0xffu && descriptors[7] == 0u;
+    if (!standard_midi_streaming && !fixed_vendor_midi) return false;
+
+    uint8_t previous_endpoint = 0;
 
     size_t offset = descriptors[0];
     while (offset < length) {
