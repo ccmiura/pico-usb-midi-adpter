@@ -44,3 +44,12 @@ add_test(NAME midi_route COMMAND test_midi_route)
 add_executable(test_oled test_oled.c)
 target_include_directories(test_oled PRIVATE mock ..)
 add_test(NAME oled COMMAND test_oled)
+
+add_executable(test_usb_descriptors test_usb_descriptors.c ../usb_descriptors.c)
+target_include_directories(test_usb_descriptors PRIVATE mock ..)
+target_sources(test_usb_descriptors PRIVATE ../midi_pc_profile.c)
+add_test(NAME usb_descriptors COMMAND test_usb_descriptors)
+
+add_executable(test_midi_pc_profile test_midi_pc_profile.c ../midi_pc_profile.c)
+target_include_directories(test_midi_pc_profile PRIVATE ..)
+add_test(NAME midi_pc_profile COMMAND test_midi_pc_profile)

@@ -81,7 +81,15 @@ int main(void) {
     assert(dirty_pages == 0u);
     assert(memcmp(display, frame, sizeof frame) == 0);
 
-    oled_midi_event(0u);
+    oled_set_device(0x0582u, 0x0052u, true, true, 1u, 1u);
+    while (screen_dirty || dirty_pages != 0u) oled_task();
+    assert(strcmp(device_name(), "UM-1") == 0);
+    assert(device_input_cables == 1u && device_output_cables == 1u);
+    assert(memcmp(display, frame, sizeof frame) == 0);
+
+    oled_midi_event(0u, false);
+    assert(active[OLED_DIRECTION_OUTPUT][0]);
+    assert(!active[OLED_DIRECTION_INPUT][0]);
     unsigned before_update = writes;
     oled_task();
     assert(last_length == OLED_CHUNK_SIZE + 7u);
@@ -92,5 +100,16 @@ int main(void) {
     assert(writes == before_update + 16u); // two changed pages, eight chunks each
     assert(dirty_pages == 0u);
     assert(memcmp(display, frame, sizeof frame) == 0);
+
+    oled_midi_event(0u, true);
+    assert(active[OLED_DIRECTION_INPUT][0]);
+
+    oled_set_device(0x0582u, 0x0003u, true, true, 3u, 6u);
+    while (screen_dirty || dirty_pages != 0u) oled_task();
+    assert(device_input_cables == 3u && device_output_cables == 6u);
+    oled_midi_event(1u, true);
+    assert(active[OLED_DIRECTION_INPUT][1]);
+    oled_midi_event(0u, false);
+    assert(active[OLED_DIRECTION_OUTPUT][0]);
     return 0;
 }
