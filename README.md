@@ -15,7 +15,11 @@ fixed-endpoint profiles: SC-8850 (0582:0003, interface 2, six cables) and UM-1
 (0582:0009, interface 2, one cable). The SC-8850 reports interface 2 as
 vendor-specific (`ff/ff/00` for class/subclass/protocol), so this form is
 accepted only for a matching fixed VID/PID/interface profile. The profiles
-follow the Linux kernel's `quirks-table.h` entries.
+follow the Linux kernel's `quirks-table.h` entries. The SC-8850 host-side
+profile has six cables in each direction, while its PC-facing profile exposes
+six outputs and three inputs. Downstream input cables 4 and 5 map to PC input
+cables 0 and 1. The third input is displayed as unidentified and has no mapped
+downstream cable yet.
 Complete event packets are queued in order; bounded queues stop reading from
 the USB endpoint when the opposite side is full.
 
@@ -32,9 +36,11 @@ the USB endpoint when the opposite side is full.
 
 An optional SSD1306-compatible 128×64 I2C OLED is supported at address
 `0x3C`, using I2C0 at 100 kHz. Wire module GND to GND, VCC to 3.3 V,
-SCL to GP29, and SDA to GP28. The display shows the downstream device and
-MIDI-ready state, with six indicators that briefly light when MIDI packets
-pass on the corresponding cable in either direction.
+SCL to GP29, and SDA to GP28. The display shows the downstream device, MIDI
+ready state, and PC-facing input/output cable counts. UM-1 shows separate I1
+and O1 indicators. SC-8850 shows three inputs and six outputs, labeled I1/I2/I3
+and PA, PB, PC, PD, 01, 02. An indicator briefly lights when a packet passes
+in its direction. UM-1 IDs `0582:0009` and `0582:0052` are both shown as UM-1.
 
 The initial screen is transferred one 128-column page per main-loop OLED
 step. Runtime changes use 16-column chunks, with one OLED step every 10 ms.
@@ -55,7 +61,10 @@ queued packets, including completion callbacks from transfers invalidated by
 a session reset. Recovery tests cover successful transfers, ordinary failures,
 and endpoint STALL handling. Routing tests cover queue backpressure, temporary
 downstream unavailability, and unsupported cables. The OLED test checks full
-page startup transfers and 16-column incremental updates:
+page startup transfers and 16-column incremental updates. The USB descriptor
+test checks dynamic input/output cable counts, descriptor lengths, endpoint
+jack associations, and MIDI port string descriptors. The PC profile test
+checks UM-1 cable counts and SC-8850 input-cable remapping:
 
 ```sh
 cmake -S tests -B build-tests
@@ -113,24 +122,32 @@ References: [Spotpear RP2350-USB-A user guide](https://spotpear.com/index.php/wi
 [RP2350-USB-A D+ pull-up investigation](https://qsantos.fr/2025/11/21/fixing-the-rp2350-usb-a-not-working-as-usb-host/).
 
 The PC-side VID/PID (`CAFE:4067`) is for this prototype only. The CDC
-interface is diagnostic. The MIDI interface always exposes six cables with
-Jack strings for SC-8850 PART A-D and MIDI OUT 1-2. This fixed maximum keeps
-the PC-side descriptor stable across downstream device changes. With a
-one-cable UM-1, only cable 0 is forwarded and the other five cables are
-ignored. Windows port names and the SC-8850 cable-to-port mapping still need
-confirmation on Windows 11 and hardware.
+interface is diagnostic. The adapter waits for a downstream USB device before
+connecting to the PC. It builds the PC-facing MIDI descriptor from the
+detected device profile, so a one-cable UM-1 exposes one MIDI IN and one MIDI
+OUT, while SC-8850 exposes three inputs and six outputs. SC-8850 downstream
+input cables 4 and 5 map to PC input cables 0 and 1; packets on other
+downstream input cables are dropped and logged with their cable number.
+SC-8850 output strings name PART A-D and MIDI OUT 1/2; input strings name
+MIDI IN 1/2. When the downstream profile changes, the PC USB connection is
+briefly reset so Windows can enumerate the updated descriptor. A
+profile-specific USB serial string gives Windows a separate device instance
+for the SC-8850 and UM-1 descriptor layouts. The serial suffix is advanced
+when the descriptor layout changes so Windows refreshes the cached profile.
 
 ## Hardware verification sequence
 
 1. Check the Type-A VBUS wiring and actual current on this board revision.
-2. Connect Type-C to the PC and confirm one USB device with CDC and six MIDI
-   cables appears. Record the exact Windows MIDI IN/OUT labels.
-3. Open the CDC diagnostic port, then connect SC-8850 to Type-A. Confirm the
-   printed VID/PID, MIDI interface number 2, six input/output cables, and
-   endpoint values.
-4. Test each SC-8850 port in both directions, preserving ordering and long
-   SysEx data. Verify each Jack label against the physical port mapping.
-5. Repeat with UM-1, then unplug/reconnect both devices and check recovery.
+2. Connect SC-8850 to Type-A, power the adapter, and then connect Type-C to the
+   PC. Confirm one USB device with CDC, three MIDI IN ports, and six MIDI OUT
+   ports appears. The third input is labeled as unidentified.
+3. Open the CDC diagnostic port and confirm the downstream host still reports
+   interface 2, six input/output cables, and the same endpoint values.
+4. Send MIDI into SC-8850 MIDI IN 1 and 2 and check reception on the two PC
+   MIDI IN ports. Confirm unsupported cable drops are logged with their cable
+   number.
+5. Check PC MIDI OUT 1-6 against PART A-D and MIDI OUT 1/2. Repeat with UM-1
+   and confirm its one input and one output remain unchanged.
 
 For a STALL, the Host driver sends the standard `CLEAR_FEATURE(ENDPOINT_HALT)`
 request. After it succeeds, the PIO-USB endpoint is closed and reopened to
@@ -144,14 +161,15 @@ MIDI packets.
 Confirmed on the Spotpear RP2350-USB-A with SC-8850 connected at adapter
 startup:
 
-- Windows enumerates the adapter as a USB-MIDI device with six ports and a CDC
-  diagnostic port.
+- Before the current profile update, Windows enumerated the adapter with six
+  MIDI ports and a CDC diagnostic port.
 - PIO-USB enumerates SC-8850 (`0582:0003`). The Host driver opens interface 2
   with six input and six output cables (`IN=81`, `OUT=01`).
 - MIDI data transfer and sound output were confirmed by the user.
 
-Still unverified: every individual cable in both directions, long SysEx,
-UM-1, Windows port naming, Type-A VBUS/current, and STALL recovery. Hot-plug
+Still unverified: the current SC-8850 three-input/six-output descriptor, input
+cable remapping, reception from physical MIDI IN 1/2, Windows port naming,
+long SysEx, Type-A VBUS/current, and STALL recovery. Hot-plug
 remains limited by the board's D+ pull-up described above; the confirmed
 working setup connected SC-8850 before powering/reconnecting the adapter.
 PC-originated packets are held until the downstream queue accepts them; cables

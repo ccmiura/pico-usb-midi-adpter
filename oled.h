@@ -11,6 +11,7 @@
 #define OLED_I2C_BAUDRATE 100000u
 
 void oled_init(void);
-void oled_set_device(uint16_t vid, uint16_t pid, bool mounted, bool midi_open);
-void oled_midi_event(unsigned port);
+void oled_set_device(uint16_t vid, uint16_t pid, bool mounted, bool midi_open,
+                     uint8_t input_cables, uint8_t output_cables);
+void oled_midi_event(unsigned port, bool input_direction);
 void oled_task(void);

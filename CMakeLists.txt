@@ -46,7 +46,8 @@ target_sources(tinyusb_host_base INTERFACE
     ${TINYUSB_SOURCE_DIR}/portable/raspberrypi/pio_usb/hcd_pio_usb.c)
 
 add_executable(${PROJECT_NAME} main.c midi_host.c midi_host_descriptor.c midi_profiles.c
-    midi_packet_queue.c midi_recovery.c midi_route.c usb_descriptors.c)
+    midi_packet_queue.c midi_recovery.c midi_route.c midi_pc_profile.c
+    usb_descriptors.c)
 if(PICO_MIDI_ADAPTER_ENABLE_OLED)
     target_sources(${PROJECT_NAME} PRIVATE oled.c)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_MIDI_ADAPTER_ENABLE_OLED=1)

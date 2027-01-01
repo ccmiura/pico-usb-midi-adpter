@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
 #include "oled.h"
 #endif
@@ -9,7 +10,9 @@
 #include "pico/stdlib.h"
 #include "pio_usb.h"
 #include "host/hcd.h"
+#include "midi_pc_profile.h"
 #include "tusb.h"
+#include "usb_descriptors.h"
 
 enum { HOST_EVENT_NONE, HOST_EVENT_MOUNT, HOST_EVENT_UNMOUNT };
 
@@ -44,6 +47,46 @@ static uint8_t pending_host_packet[4];
 static bool pending_host_packet_valid;
 static uint8_t pending_device_packet[4];
 static bool pending_device_packet_valid;
+static bool pc_usb_connected;
+static bool pc_usb_ever_connected;
+static bool pc_usb_reconnect_pending;
+static uint32_t pc_usb_reconnect_at;
+static uint8_t pc_input_cables = 6u;
+static uint32_t dropped_pc_input_cable_packets[16];
+
+static void pc_usb_set_midi_profile(uint16_t vid, uint16_t pid,
+                                    uint8_t downstream_input_cables,
+                                    uint8_t downstream_output_cables) {
+    uint8_t input_cables = 6u;
+    uint8_t output_cables = 6u;
+    if (!midi_pc_profile_get_cable_counts(vid, pid, downstream_input_cables,
+                                          downstream_output_cables,
+                                          &input_cables, &output_cables)) {
+        vid = 0u;
+        pid = 0u;
+        input_cables = 6u;
+        output_cables = 6u;
+        downstream_input_cables = 6u;
+        downstream_output_cables = 6u;
+    }
+    pc_input_cables = input_cables;
+    bool descriptor_changed = usb_descriptors_set_midi_profile(
+        vid, pid, downstream_input_cables, downstream_output_cables);
+    if (!pc_usb_ever_connected) {
+        (void)tud_connect();
+        pc_usb_connected = true;
+        pc_usb_ever_connected = true;
+        return;
+    }
+    if (!descriptor_changed) return;
+
+    if (pc_usb_connected) {
+        (void)tud_disconnect();
+        pc_usb_connected = false;
+    }
+    pc_usb_reconnect_pending = true;
+    pc_usb_reconnect_at = to_ms_since_boot(get_absolute_time()) + 100u;
+}
 
 static void diag_log(const char *message, size_t length) {
     for (size_t i = 0; i < length; ++i) {
@@ -173,11 +216,13 @@ int main(void) {
     multicore_reset_core1();
     multicore_launch_core1(host_task);
 
+    (void)usb_descriptors_set_midi_profile(0u, 0u, 6u, 6u);
     tusb_rhport_init_t device_init = {
         .role = TUSB_ROLE_DEVICE,
         .speed = TUSB_SPEED_AUTO,
     };
     tusb_init(0, &device_init);
+    (void)tud_disconnect();
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
     oled_init();
 #endif
@@ -200,19 +245,39 @@ int main(void) {
                 if (result == MIDI_ROUTE_RETRY) break;
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
                 if (result == MIDI_ROUTE_QUEUED)
-                    oled_midi_event(pending_host_packet[0] >> 4u);
+                    oled_midi_event(pending_host_packet[0] >> 4u, false);
 #endif
                 pending_host_packet_valid = false;
             }
             if (!pending_device_packet_valid) {
                 pending_device_packet_valid = midi_host_receive_packet(pending_device_packet);
             }
-            if (pending_device_packet_valid &&
-                tud_midi_n_packet_write(0, pending_device_packet)) {
+            if (pending_device_packet_valid) {
+                uint8_t downstream_cable = pending_device_packet[0] >> 4u;
+                uint8_t pc_cable = 0u;
+                bool mapped = midi_pc_profile_map_input_cable(
+                    mounted_vid, mounted_pid, downstream_cable,
+                    pc_input_cables, &pc_cable);
+                if (!mapped) {
+                    uint32_t count = ++dropped_pc_input_cable_packets[downstream_cable];
+                    if (count == 1u || (count & 0xffu) == 0u) {
+                        diag_printf("downstream IN cable=%u dropped count=%lu\r\n",
+                                    (unsigned)downstream_cable,
+                                    (unsigned long)count);
+                    }
+                    pending_device_packet_valid = false;
+                } else {
+                    uint8_t pc_packet[4];
+                    memcpy(pc_packet, pending_device_packet, sizeof pc_packet);
+                    pc_packet[0] = (uint8_t)((pc_packet[0] & 0x0fu) |
+                                             (uint8_t)(pc_cable << 4u));
+                    if (tud_midi_n_packet_write(0, pc_packet)) {
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
-                oled_midi_event(pending_device_packet[0] >> 4u);
+                        oled_midi_event(pc_cable, true);
 #endif
-                pending_device_packet_valid = false;
+                        pending_device_packet_valid = false;
+                    }
+                }
             }
         }
 
@@ -222,14 +287,25 @@ int main(void) {
                 host_mounted = true;
                 mounted_vid = event.vid;
                 mounted_pid = event.pid;
+                memset(dropped_pc_input_cable_packets, 0,
+                       sizeof dropped_pc_input_cable_packets);
                 diag_printf("PIO-USB mounted %04x:%04x\r\n", mounted_vid, mounted_pid);
                 uint8_t interface_number, input_cables, output_cables;
                 uint8_t endpoint_in, endpoint_out;
                 bool midi_open = midi_host_get_info(&interface_number, &input_cables,
                                                     &output_cables, &endpoint_in,
                                                     &endpoint_out);
+                if (midi_open) {
+                    pc_usb_set_midi_profile(mounted_vid, mounted_pid,
+                                            input_cables, output_cables);
+                } else {
+                    pc_usb_set_midi_profile(0u, 0u, 6u, 6u);
+                }
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
-                oled_set_device(mounted_vid, mounted_pid, true, midi_open);
+                oled_set_device(mounted_vid, mounted_pid, true, midi_open,
+                                midi_open ? pc_input_cables : 0u,
+                                midi_open ? (mounted_vid == 0x0582u &&
+                                    mounted_pid == 0x0003u ? 6u : output_cables) : 0u);
 #endif
                 if (midi_open) {
                     diag_printf("MIDI if=%u cables=%u/%u IN=%02x OUT=%02x\r\n",
@@ -243,8 +319,9 @@ int main(void) {
                 host_mounted = false;
                 pending_device_packet_valid = false;
                 midi_host_discard_received();
+                pc_usb_set_midi_profile(0u, 0u, 6u, 6u);
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
-                oled_set_device(0, 0, false, false);
+                oled_set_device(0, 0, false, false, 0u, 0u);
 #endif
                 diag_log("PIO-USB device removed\r\n",
                          sizeof("PIO-USB device removed\r\n") - 1u);
@@ -252,6 +329,11 @@ int main(void) {
         }
 
         uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (pc_usb_reconnect_pending && now >= pc_usb_reconnect_at) {
+            (void)tud_connect();
+            pc_usb_connected = true;
+            pc_usb_reconnect_pending = false;
+        }
 #ifdef PICO_MIDI_ADAPTER_ENABLE_OLED
         if (now - last_oled_task_ms >= 10u) {
             last_oled_task_ms = now;
